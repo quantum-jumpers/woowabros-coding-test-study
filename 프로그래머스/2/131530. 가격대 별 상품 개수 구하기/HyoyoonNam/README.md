@@ -1,3 +1,9 @@
+1. MySQL의 `TRUNCATE()`는 지정한 자릿수 아래를 버리는 함수. 두 번째 인자로 음수를 전달하면 정수 부분의 자릿수를 버릴 수 있다. -> `TRUNCATE(PRICE, -4)`
+2. 기존 가격에서 10000으로 나눈 나머지 값을 빼서 사용할 수도 있다. -> `PRICE - MOD(PRICE, 10000)`
+3. MySQL에서는 GROUP BY에도 SELECT clause의 alias를 사용할 수 있다. (논리적 순서와 다르지만 허용 from [MySQL 8.0 - Problems with Column Alias](https://dev.mysql.com/doc/refman/8.0/en/problems-with-alias.html?utm_source=chatgpt.com))
+4. 위 3번은 [PostgreSQL에서도 지원](https://www.postgresql.org/docs/current/sql-select.html?utm_source=chatgpt.com)한다.
+5. 별칭 허용을 HAVING 등에서까지 허용하는 경우도 있지만, 벤더마다 차이가 커서 고려하지 않도록 한다.
+
 # [level 2] 가격대 별 상품 개수 구하기 - 131530 
 
 [문제 링크](https://school.programmers.co.kr/learn/courses/30/lessons/131530) 
