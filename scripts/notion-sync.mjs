@@ -5,6 +5,7 @@ import { collectSolutions, problemKey } from './solutions.mjs';
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const plain = rich => (rich ?? []).map(part => part.plain_text ?? part.text?.content ?? '').join('');
+const normalizeNewlines = text => text.replace(/\r\n?/g, '\n');
 
 export function parseConfig(value) {
   let config;
@@ -147,7 +148,7 @@ export async function syncSolutions(api, records, config, { repository, revision
       if (children.length !== 1 || children[0].type !== 'code') throw new Error('자동 동기화 영역의 구성이 달라졌습니다. 수동으로 작성한 내용은 변경하지 않았습니다.');
       const existing = children[0].code;
       // 본문이 같으면 커밋 주소만 바꾸기 위해 Notion을 다시 편집하지 않는다.
-      if (plain(existing.rich_text) !== record.code || existing.language !== record.language) {
+      if (normalizeNewlines(plain(existing.rich_text)) !== normalizeNewlines(record.code) || existing.language !== record.language) {
         changed = true;
         if (!dryRun) await api.request('PATCH', `blocks/${children[0].id}`, { code: code.code });
       }

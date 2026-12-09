@@ -98,6 +98,17 @@ test('이미 작성한 solve 토글은 남기고 동기화 영역만 추가한�
   assert.equal(api.blocks.get(id(10)).length, 2);
 });
 
+test('Notion이 CRLF를 LF로 저장해도 같은 코드를 다시 갱신하지 않는다', async () => {
+  const api = new FakeNotion();
+  const windowsCode = { ...record, code: 'class Main {\r\n}\r\n' };
+  await syncSolutions(api, [windowsCode], config, options);
+  const toggle = api.blocks.get(api.pages[0].id)[0];
+  api.blocks.get(toggle.id)[0].code.rich_text = richText('class Main {\n}\n');
+  const writes = api.writes.length;
+  assert.deepEqual(await syncSolutions(api, [windowsCode], config, options), { created: 0, updated: 0, unchanged: 1 });
+  assert.equal(api.writes.length, writes);
+});
+
 test('dry run과 중복 페이지는 쓰지 않는다', async () => {
   const api = new FakeNotion();
   await syncSolutions(api, [record], config, { ...options, dryRun: true });
