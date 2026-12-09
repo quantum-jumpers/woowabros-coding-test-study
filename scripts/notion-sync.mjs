@@ -110,6 +110,7 @@ export async function syncSolutions(api, records, config, { repository, revision
     }
   }
   const result = { created: 0, updated: 0, unchanged: 0 };
+  const plannedPages = new Set();
   for (const record of records) {
     const identity = `${record.kind}/${record.key}`;
     let page = pages.get(identity);
@@ -117,16 +118,21 @@ export async function syncSolutions(api, records, config, { repository, revision
     const sourceUrl = `https://github.com/${repository}/blob/${revision}/${record.file.split('/').map(encodeURIComponent).join('/')}`;
     const code = codeBlock(record, sourceUrl);
     if (!page) {
-      if (!dryRun) {
-        page = await api.request('POST', 'pages', {
-          parent: { type: 'data_source_id', data_source_id: config.dataSources[record.kind] },
-          properties: propertyChanges(null, record, config),
-          children: [{ object: 'block', type: 'toggle', toggle: { rich_text: richText(label), children: [code] } }],
-        });
-        pages.set(identity, page);
+      if (dryRun) {
+        const first = !plannedPages.has(identity);
+        plannedPages.add(identity);
+        result[first ? 'created' : 'updated']++;
+        log(`${record.key}: ${first ? '새 페이지 예정' : '새 페이지에 참여자 추가 예정'}`);
+        continue;
       }
+      page = await api.request('POST', 'pages', {
+        parent: { type: 'data_source_id', data_source_id: config.dataSources[record.kind] },
+        properties: propertyChanges(null, record, config),
+        children: [{ object: 'block', type: 'toggle', toggle: { rich_text: richText(label), children: [code] } }],
+      });
+      pages.set(identity, page);
       result.created++;
-      log(`${record.key}: ${dryRun ? '새 페이지 예정' : '새 페이지 저장'}`);
+      log(`${record.key}: 새 페이지 저장`);
       continue;
     }
     // 현재 페이지를 다시 읽고, 수동으로 지정한 날짜, 이름, 분류는 건드리지 않는다.

@@ -108,6 +108,15 @@ test('dry run과 중복 페이지는 쓰지 않는다', async () => {
   assert.equal(api.writes.length, 0);
 });
 
+test('dry run에서도 같은 새 문제는 한 번만 만들 대상으로 센다', async () => {
+  const api = new FakeNotion();
+  const team = structuredClone(config);
+  team.members.second = { notionUserId: id(6), grassPageId: id(7) };
+  const result = await syncSolutions(api, [record, { ...record, author: 'second' }], team, { ...options, dryRun: true });
+  assert.deepEqual(result, { created: 1, updated: 1, unchanged: 0 });
+  assert.equal(api.writes.length, 0);
+});
+
 test('타임아웃 뒤 재실행하면 이미 저장된 페이지를 재사용한다', async () => {
   const api = new FakeNotion();
   const request = api.request.bind(api);

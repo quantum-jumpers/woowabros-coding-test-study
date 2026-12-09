@@ -33,4 +33,3 @@ test('같은 커밋의 번호가 붙은 파일은 숫자로 비교하고 SQL DB�
   assert.equal(records[0].file, files[1]);
   assert.equal(records[0].kind, 'sql');
 });
-
