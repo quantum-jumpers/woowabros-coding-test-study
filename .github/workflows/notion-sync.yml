@@ -1,0 +1,44 @@
+name: Sync solutions to Notion
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '백준/**'
+      - '프로그래머스/**'
+      - 'scripts/**'
+      - '.github/workflows/notion-sync.yml'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '저장하지 않고 반영할 내용만 확인'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notion-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Sync latest solutions
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_SYNC_CONFIG: ${{ secrets.NOTION_SYNC_CONFIG }}
+          NOTION_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: node scripts/notion-sync.mjs
