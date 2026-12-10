@@ -8,6 +8,8 @@ on:
       - '프로그래머스/**'
       - 'scripts/**'
       - '.github/workflows/notion-sync.yml'
+  schedule:
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
