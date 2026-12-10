@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { collectSolutions, problemKey } from './solutions.mjs';
+import { programmingTypes } from './programming-types.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,7 +71,7 @@ export function richText(value) {
   return result;
 }
 
-export function propertyChanges(page, record, config) {
+export function propertyChanges(page, record, config, typeOptions = []) {
   const previous = page?.properties ?? {};
   const member = config.members[record.author];
   const properties = {};
@@ -80,6 +81,10 @@ export function propertyChanges(page, record, config) {
     properties['출처'] = { select: { name: record.site } };
     properties['난이도'] = { select: { name: record.difficulty } };
     if (record.submittedAt) properties['날짜'] = { date: { start: record.submittedAt } };
+  }
+  if (record.kind === 'programming' && !previous['유형']?.multi_select?.length) {
+    const types = programmingTypes(record.topics ?? [], typeOptions);
+    if (types.length) properties['유형'] = { multi_select: types };
   }
   for (const [name, type, id] of [['참여자', 'people', member.notionUserId], ['참여자 잔디', 'relation', member.grassPageId], ['잔디 집계', 'relation', config.grassPageId]]) {
     if (previous[name]?.has_more) throw new Error('관계 속성의 전체 값을 읽어야 합니다. 기존 연결은 변경하지 않았습니다.');
@@ -98,7 +103,14 @@ function codeBlock(record, sourceUrl) {
 export async function syncSolutions(api, records, config, { repository, revision, dryRun = false, log = console.log } = {}) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[a-f0-9]{40}$/.test(revision ?? '')) throw new Error('GitHub 저장소와 커밋 정보가 필요합니다.');
   // 쓰기를 시작하기 전에 두 DB와 잔디 관계 대상의 접근 권한을 확인한다.
-  for (const id of Object.values(config.dataSources)) await api.request('GET', `data_sources/${id}`);
+  let typeOptions = [];
+  for (const [kind, id] of Object.entries(config.dataSources)) {
+    const schema = await api.request('GET', `data_sources/${id}`);
+    if (kind === 'programming') {
+      if (schema.properties?.['유형']?.type !== 'multi_select') throw new Error('프로그래밍 DB에 유형 multi_select 속성이 필요합니다.');
+      typeOptions = schema.properties['유형'].multi_select.options;
+    }
+  }
   for (const id of new Set([config.grassPageId, ...Object.values(config.members).map(member => member.grassPageId)])) await api.request('GET', `pages/${id}`);
   const pages = new Map();
   for (const [kind, id] of Object.entries(config.dataSources)) {
@@ -118,6 +130,9 @@ export async function syncSolutions(api, records, config, { repository, revision
     const label = `GitHub 최신 풀이 (${repository}, ${record.author})`;
     const sourceUrl = `https://github.com/${repository}/blob/${revision}/${record.file.split('/').map(encodeURIComponent).join('/')}`;
     const code = codeBlock(record, sourceUrl);
+    if (record.kind === 'programming' && !page?.properties?.['유형']?.multi_select?.length && !programmingTypes(record.topics ?? [], typeOptions).length) {
+      log(`${record.key}: 유형을 지정하지 못했습니다. 문제 분류와 Notion 선택지를 확인하세요.`);
+    }
     if (!page) {
       if (dryRun) {
         const first = !plannedPages.has(identity);
@@ -128,7 +143,7 @@ export async function syncSolutions(api, records, config, { repository, revision
       }
       page = await api.request('POST', 'pages', {
         parent: { type: 'data_source_id', data_source_id: config.dataSources[record.kind] },
-        properties: propertyChanges(null, record, config),
+          properties: propertyChanges(null, record, config, typeOptions),
         children: [{ object: 'block', type: 'toggle', toggle: { rich_text: richText(label), children: [code] } }],
       });
       pages.set(identity, page);
@@ -138,7 +153,7 @@ export async function syncSolutions(api, records, config, { repository, revision
     }
     // 현재 페이지를 다시 읽고, 수동으로 지정한 날짜, 이름, 분류는 건드리지 않는다.
     page = await api.request('GET', `pages/${page.id}`);
-    const properties = propertyChanges(page, record, config);
+    const properties = propertyChanges(page, record, config, typeOptions);
     const blocks = await api.list('GET', `blocks/${page.id}/children`);
     const toggles = blocks.filter(block => block.type === 'toggle' && plain(block.toggle.rich_text) === label);
     if (toggles.length > 1) throw new Error('자동 동기화 영역이 중복되어 있습니다. 기존 내용은 변경하지 않았습니다.');
