@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
 import { extname, posix } from 'node:path';
 
 const languages = { '.java': 'java', '.sql': 'sql', '.py': 'python', '.js': 'javascript', '.ts': 'typescript', '.cpp': 'c++', '.c': 'c', '.kt': 'kotlin', '.go': 'go', '.rs': 'rust', '.cs': 'c#' };
@@ -32,12 +31,13 @@ export function readMetadata(markdown, file) {
   return { key, title: title[2], url: key.startsWith('baekjoon/') ? `https://acmicpc.net/problem/${title[3]}` : `https://school.programmers.co.kr/learn/courses/30/lessons/${title[3]}`, difficulty, submittedAt, topics };
 }
 
-export function selectSolutions(files, commits, members, read) {
+export function selectSolutions(files, commits, members, read, { author, committedAt = new Map() } = {}) {
   const candidates = new Map();
   for (const file of files) {
     const parts = file.split('/');
     const language = languages[extname(file)];
-    if (parts.length !== 5 || !['백준', '프로그래머스'].includes(parts[0]) || !language || !members[parts[3]]) continue;
+    if (!['백준', '프로그래머스'].includes(parts[0]) || !language) continue;
+    if (author ? parts.length !== 4 || !Object.hasOwn(members, author) : parts.length !== 5 || !Object.hasOwn(members, parts[3])) continue;
     const dir = posix.dirname(file);
     const group = candidates.get(dir) ?? [];
     group.push({ file, language });
@@ -53,9 +53,8 @@ export function selectSolutions(files, commits, members, read) {
     const parts = dir.split('/');
     const expectedSite = parts[0] === '백준' ? 'baekjoon' : 'programmers';
     if (metadata.key !== `${expectedSite}/${parts[2].match(/^\d+/)?.[0]}`) throw new Error(`경로와 문제 링크가 다릅니다: ${dir}`);
-    const code = read(latest.file);
-    if (!code.trim() || code.length > 180_000) throw new Error(`코드가 비어 있거나 너무 깁니다: ${latest.file}`);
-    records.push({ ...metadata, ...latest, code, author: parts[3], kind: latest.language === 'sql' ? 'sql' : 'programming', site: parts[0] });
+    records.push({ ...metadata, ...latest, author: author ?? parts[3], committedAt: committedAt.get(latest.file) ?? 0,
+      kind: latest.language === 'sql' ? 'sql' : 'programming', site: parts[0] });
   }
   const identities = new Set();
   for (const record of records) {
@@ -66,14 +65,27 @@ export function selectSolutions(files, commits, members, read) {
   return records;
 }
 
-export function collectSolutions(root, members) {
-  const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 30 * 1024 * 1024 });
-  const files = git(['ls-files', '-z']).split('\0').filter(Boolean);
-  const commits = git(['log', '--format=%x01', '--name-only', '-z', '--', '백준/', '프로그래머스/'])
-    .split('\x01').filter(Boolean).map(commit => commit.split('\0').map(s => s.replace(/^\n+/, '')).filter(Boolean));
-  return selectSolutions(files, commits, members, file => {
-    const path = posix.join(root, file);
-    if (!lstatSync(path).isFile()) throw new Error(`일반 파일만 읽을 수 있습니다: ${file}`);
-    return readFileSync(path, 'utf8');
-  });
+export function collectSolutions(root, members, options = {}) {
+  const git = args => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, encoding: 'utf8', maxBuffer: 30 * 1024 * 1024 });
+  // 작업 디렉터리를 만들지 않고 Git 객체만 읽는다. 심볼릭 링크와 서브모듈은 따라가지 않는다.
+  const blobs = new Map(git(['ls-tree', '-r', '-z', 'HEAD']).split('\0').filter(Boolean).flatMap(entry => {
+    const match = entry.match(/^100(?:644|755) blob ([a-f0-9]{40})\t([\s\S]+)$/);
+    return match ? [[match[2], match[1]]] : [];
+  }));
+  const committedAt = new Map();
+  const revisions = new Map();
+  const commits = git(['log', '--format=%x01%H %ct', '--name-only', '-z', '--', '백준/', '프로그래머스/'])
+    .split('\x01').filter(Boolean).map(commit => {
+      const [header, ...paths] = commit.split('\0');
+      const [revision, timestamp] = header.split(' ');
+      const files = paths.map(s => s.replace(/^\n+/, '')).filter(Boolean);
+      files.forEach(file => { if (!committedAt.has(file)) { committedAt.set(file, Number(timestamp)); revisions.set(file, revision); } });
+      return files;
+    });
+  const revision = git(['rev-parse', 'HEAD']).trim();
+  return selectSolutions([...blobs.keys()], commits, members, file => {
+    const blob = blobs.get(file);
+    if (!blob) throw new Error(`일반 파일이 없습니다: ${file}`);
+    return git(['cat-file', 'blob', blob]);
+  }, { ...options, committedAt }).map(record => ({ ...record, blob: blobs.get(record.file), revision: revisions.get(record.file) ?? revision, repository: options.repository }));
 }
