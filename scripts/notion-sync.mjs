@@ -1,12 +1,10 @@
 import { pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
-import { collectSolutions, problemKey } from './solutions.mjs';
+import { problemKey } from './solutions.mjs';
 import { programmingTypes } from './programming-types.mjs';
+import { collectRepositories, repositoryPattern } from './repositories.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const plain = rich => (rich ?? []).map(part => part.plain_text ?? part.text?.content ?? '').join('');
-const normalizeNewlines = text => text.replace(/\r\n?/g, '\n');
 
 export function parseConfig(value) {
   let config;
@@ -16,6 +14,12 @@ export function parseConfig(value) {
   for (const [author, member] of Object.entries(config.members)) {
     if (!/^[a-z\d-]+$/i.test(author) || !uuid.test(member.notionUserId) || !uuid.test(member.grassPageId)) throw new Error('참여자 설정을 확인하세요.');
   }
+  if (new Set(Object.values(config.members).map(member => member.notionUserId.replaceAll('-', '').toLowerCase())).size !== Object.keys(config.members).length) {
+    throw new Error('한 Notion 사용자는 하나의 참여자 키로 등록하세요.');
+  }
+  if (config.repositories !== undefined && (!Array.isArray(config.repositories) || config.repositories.some(source =>
+    !repositoryPattern.test(source?.repository ?? '') || !Object.hasOwn(config.members, source?.member)))) throw new Error('개인 저장소와 참여자 연결을 확인하세요.');
+  if (new Set((config.repositories ?? []).map(source => source.repository.toLowerCase())).size !== (config.repositories ?? []).length) throw new Error('개인 저장소가 중복되어 있습니다.');
   return config;
 }
 
@@ -71,7 +75,7 @@ export function richText(value) {
   return result;
 }
 
-export function propertyChanges(page, record, config, typeOptions = []) {
+export function propertyChanges(page, record, config, typeOptions = [], sourceUrl) {
   const previous = page?.properties ?? {};
   const member = config.members[record.author];
   const properties = {};
@@ -91,21 +95,35 @@ export function propertyChanges(page, record, config, typeOptions = []) {
     const values = previous[name]?.[type] ?? [];
     if (!values.some(item => item.id.replaceAll('-', '') === id.replaceAll('-', ''))) properties[name] = { [type]: [...values.map(item => ({ id: item.id })), { id }] };
   }
+  if (sourceUrl) {
+    const existing = previous['GitHub 풀이']?.rich_text ?? [];
+    if (existing.some(part => part.type !== 'text' || !part.text)) throw new Error('GitHub 풀이 속성에는 텍스트 링크만 사용할 수 있습니다.');
+    const entries = existing.map(part => ({ type: 'text', text: { ...part.text }, ...(part.annotations ? { annotations: part.annotations } : {}) }));
+    const own = entries.filter(part => part.text.content === record.author && part.text.link?.url?.startsWith('https://github.com/'));
+    if (own.length > 1) throw new Error('한 참여자의 GitHub 풀이 링크가 중복되어 있습니다.');
+    if (own.length) {
+      if (own[0].text.link.url !== sourceUrl) { own[0].text.link = { url: sourceUrl }; properties['GitHub 풀이'] = { rich_text: entries }; }
+    } else {
+      if (entries.length) entries.push({ type: 'text', text: { content: ', ' } });
+      entries.push({ type: 'text', text: { content: record.author, link: { url: sourceUrl } } });
+      properties['GitHub 풀이'] = { rich_text: entries };
+    }
+    if (entries.length > 100) throw new Error('GitHub 풀이 링크가 너무 많습니다. 기존 링크는 변경하지 않았습니다.');
+  }
   return properties;
 }
 
-function codeBlock(record, sourceUrl) {
-  return { object: 'block', type: 'code', code: {
-    language: record.language, rich_text: richText(record.code), caption: [{ type: 'text', text: { content: 'GitHub 원문', link: { url: sourceUrl } } }],
-  } };
-}
-
-export async function syncSolutions(api, records, config, { repository, revision, dryRun = false, log = console.log } = {}) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[a-f0-9]{40}$/.test(revision ?? '')) throw new Error('GitHub 저장소와 커밋 정보가 필요합니다.');
+export async function syncSolutions(api, records, config, { repository, revision, dryRun = false, log = console.log, deadline = Infinity } = {}) {
+  // 외부 저장소의 값도 쓰기 전에 모두 확인한다.
+  for (const record of records) {
+    if (!repositoryPattern.test(record.repository ?? repository ?? '') || !/^[a-f0-9]{40}$/.test(record.revision ?? revision ?? '')
+      || !Object.hasOwn(config.members, record.author)) throw new Error('GitHub 저장소와 커밋, 참여자 정보가 필요합니다.');
+  }
   // 쓰기를 시작하기 전에 두 DB와 잔디 관계 대상의 접근 권한을 확인한다.
   let typeOptions = [];
   for (const [kind, id] of Object.entries(config.dataSources)) {
     const schema = await api.request('GET', `data_sources/${id}`);
+    if (schema.properties?.['GitHub 풀이']?.type !== 'rich_text') throw new Error('두 DB에 GitHub 풀이 텍스트 속성이 필요합니다.');
     if (kind === 'programming') {
       if (schema.properties?.['유형']?.type !== 'multi_select') throw new Error('프로그래밍 DB에 유형 multi_select 속성이 필요합니다.');
       typeOptions = schema.properties['유형'].multi_select.options;
@@ -125,11 +143,10 @@ export async function syncSolutions(api, records, config, { repository, revision
   const result = { created: 0, updated: 0, unchanged: 0 };
   const plannedPages = new Set();
   for (const record of records) {
+    if (Date.now() >= deadline) { log('이번 실행의 저장을 마쳤습니다. 남은 풀이는 다음 실행에서 이어갑니다.'); break; }
     const identity = `${record.kind}/${record.key}`;
     let page = pages.get(identity);
-    const label = `GitHub 최신 풀이 (${repository}, ${record.author})`;
-    const sourceUrl = `https://github.com/${repository}/blob/${revision}/${record.file.split('/').map(encodeURIComponent).join('/')}`;
-    const code = codeBlock(record, sourceUrl);
+    const sourceUrl = `https://github.com/${record.repository ?? repository}/blob/${record.revision ?? revision}/${record.file.split('/').map(encodeURIComponent).join('/')}`;
     if (record.kind === 'programming' && !page?.properties?.['유형']?.multi_select?.length && !programmingTypes(record.topics ?? [], typeOptions).length) {
       log(`${record.key}: 유형을 지정하지 못했습니다. 문제 분류와 Notion 선택지를 확인하세요.`);
     }
@@ -143,48 +160,36 @@ export async function syncSolutions(api, records, config, { repository, revision
       }
       page = await api.request('POST', 'pages', {
         parent: { type: 'data_source_id', data_source_id: config.dataSources[record.kind] },
-          properties: propertyChanges(null, record, config, typeOptions),
-        children: [{ object: 'block', type: 'toggle', toggle: { rich_text: richText(label), children: [code] } }],
+        properties: propertyChanges(null, record, config, typeOptions, sourceUrl),
       });
       pages.set(identity, page);
       result.created++;
       log(`${record.key}: 새 페이지 저장`);
       continue;
     }
-    // 현재 페이지를 다시 읽고, 수동으로 지정한 날짜, 이름, 분류는 건드리지 않는다.
-    page = await api.request('GET', `pages/${page.id}`);
-    const properties = propertyChanges(page, record, config, typeOptions);
-    const blocks = await api.list('GET', `blocks/${page.id}/children`);
-    const toggles = blocks.filter(block => block.type === 'toggle' && plain(block.toggle.rich_text) === label);
-    if (toggles.length > 1) throw new Error('자동 동기화 영역이 중복되어 있습니다. 기존 내용은 변경하지 않았습니다.');
-    let changed = Object.keys(properties).length > 0;
-    if (toggles.length) {
-      const children = await api.list('GET', `blocks/${toggles[0].id}/children`);
-      if (children.length !== 1 || children[0].type !== 'code') throw new Error('자동 동기화 영역의 구성이 달라졌습니다. 수동으로 작성한 내용은 변경하지 않았습니다.');
-      const existing = children[0].code;
-      // 본문이 같으면 커밋 주소만 바꾸기 위해 Notion을 다시 편집하지 않는다.
-      if (normalizeNewlines(plain(existing.rich_text)) !== normalizeNewlines(record.code) || existing.language !== record.language) {
-        changed = true;
-        if (!dryRun) await api.request('PATCH', `blocks/${children[0].id}`, { code: code.code });
-      }
-    } else {
-      changed = true;
-      if (!dryRun) await api.request('PATCH', `blocks/${page.id}/children`, { children: [{ object: 'block', type: 'toggle', toggle: { rich_text: richText(label), children: [code] } }] });
+    let properties = propertyChanges(page, record, config, typeOptions, sourceUrl);
+    // 바꿀 페이지만 다시 읽고, 조회 후 추가된 다른 참여자와 수동 기록을 보존한다.
+    if (Object.keys(properties).length) {
+      page = await api.request('GET', `pages/${page.id}`);
+      properties = propertyChanges(page, record, config, typeOptions, sourceUrl);
     }
-    if (!dryRun && Object.keys(properties).length) await api.request('PATCH', `pages/${page.id}`, { properties });
+    const changed = Object.keys(properties).length > 0;
+    if (!dryRun && changed) page = await api.request('PATCH', `pages/${page.id}`, { properties });
     pages.set(identity, page);
     result[changed ? 'updated' : 'unchanged']++;
-    log(`${record.key}: ${changed ? (dryRun ? '갱신 예정' : '최신 코드 반영') : '변경 없음'}`);
+    if (changed) log(`${record.key}: ${dryRun ? '링크와 참여자 갱신 예정' : '링크와 참여자 반영'}`);
   }
   return result;
 }
 
 async function main() {
   const config = parseConfig(process.env.NOTION_SYNC_CONFIG);
-  const records = collectSolutions(process.cwd(), config.members);
+  const records = collectRepositories(process.cwd(), config, process.env.GITHUB_REPOSITORY);
   if (!records.length) throw new Error('반영할 풀이가 없습니다. 참여자 폴더 설정을 확인하세요.');
+  const dryRun = process.env.NOTION_DRY_RUN === 'true';
   const result = await syncSolutions(new NotionAPI(process.env.NOTION_TOKEN), records, config, {
-    repository: process.env.GITHUB_REPOSITORY, revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), dryRun: process.env.NOTION_DRY_RUN === 'true',
+    repository: process.env.GITHUB_REPOSITORY, dryRun,
+    deadline: Date.now() + 16 * 60_000,
   });
   console.log(`새 문제 ${result.created}, 갱신 ${result.updated}, 변경 없음 ${result.unchanged}`);
 }
