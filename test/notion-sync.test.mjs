@@ -5,12 +5,13 @@ import { NotionAPI, parseConfig, propertyChanges, richText, syncSolutions } from
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const config = { dataSources: { programming: id(1), sql: id(2) }, grassPageId: id(3), members: { learner: { notionUserId: id(4), grassPageId: id(5) } } };
 const options = { repository: 'example/study', revision: 'a'.repeat(40), log() {} };
-const record = { key: 'baekjoon/1000', title: 'A+B', url: 'https://acmicpc.net/problem/1000', difficulty: '브론즈', submittedAt: '2026-01-01T01:00:00.000Z', author: 'learner', kind: 'programming', site: '백준', file: '백준/Bronze V/1000. A+B/learner/A+B.java', language: 'java', code: 'class Main {}' };
+const typeOptions = [{ id: 'implementation', name: 'Implementation' }, { id: 'dp', name: 'DP' }];
+const record = { key: 'baekjoon/1000', title: 'A+B', url: 'https://acmicpc.net/problem/1000', difficulty: '브론즈', submittedAt: '2026-01-01T01:00:00.000Z', author: 'learner', kind: 'programming', site: '백준', file: '백준/Bronze V/1000. A+B/learner/A+B.java', language: 'java', code: 'class Main {}', topics: ['구현', '수학'] };
 
 class FakeNotion {
   constructor() { this.pages = []; this.blocks = new Map(); this.writes = []; this.next = 20; }
   async request(method, path, body) {
-    if (method === 'GET' && path.startsWith('data_sources/')) return {};
+    if (method === 'GET' && path.startsWith('data_sources/')) return { properties: { 유형: { type: 'multi_select', multi_select: { options: typeOptions } } } };
     if (method === 'GET' && path.startsWith('pages/')) return structuredClone(this.pages.find(p => p.id === path.split('/')[1]) ?? {});
     this.writes.push({ method, path, body: structuredClone(body) });
     if (method === 'POST' && path === 'pages') {
@@ -62,12 +63,32 @@ test('긴 코드와 이모지의 UTF-16 쌍을 손실 없이 나눈다', () => {
 
 test('기존 날짜, 분류, 다른 사람과 잔디 연결을 보존한다', () => {
   const page = { properties: { 날짜: { date: { start: '2026-01-01' } }, 유형: { multi_select: [{ name: 'DP' }] }, 참여자: { people: [{ id: id(99) }] }, '참여자 잔디': { relation: [{ id: id(98) }] } } };
-  const changes = propertyChanges(page, record, config);
+  const changes = propertyChanges(page, record, config, typeOptions);
   assert.equal(changes.날짜, undefined);
   assert.equal(changes.유형, undefined);
   assert.deepEqual(changes.참여자.people.map(p => p.id), [id(99), id(4)]);
   assert.deepEqual(changes['참여자 잔디'].relation.map(p => p.id), [id(98), id(5)]);
   assert.throws(() => propertyChanges({ properties: { '참여자 잔디': { has_more: true } } }, record, config), /전체/);
+});
+
+test('프로그래밍의 빈 유형에만 기존 옵션 ID를 넣고 SQL 유형은 지정하지 않는다', () => {
+  const programming = propertyChanges(null, record, config, typeOptions);
+  assert.deepEqual(programming.유형, { multi_select: [{ id: 'implementation' }] });
+  assert.equal(propertyChanges(null, { ...record, kind: 'sql', language: 'sql' }, config, typeOptions).유형, undefined);
+  assert.equal(propertyChanges(null, { ...record, topics: ['등록되지 않은 분류'] }, config, typeOptions).유형, undefined);
+});
+
+test('이미 가져온 페이지의 빈 유형을 채우고 재실행 시 직접 고른 유형을 보존한다', async () => {
+  const api = new FakeNotion();
+  await syncSolutions(api, [record], config, options);
+  delete api.pages[0].properties.유형;
+  await syncSolutions(api, [record], config, options);
+  assert.deepEqual(api.pages[0].properties.유형, { multi_select: [{ id: 'implementation' }] });
+  api.pages[0].properties.유형 = { multi_select: [{ id: 'dp', name: 'DP' }] };
+  const writes = api.writes.length;
+  await syncSolutions(api, [record], config, options);
+  assert.equal(api.writes.length, writes);
+  assert.deepEqual(api.pages[0].properties.유형.multi_select, [{ id: 'dp', name: 'DP' }]);
 });
 
 test('초기 가져오기, 재실행, 코드 변경에서 페이지와 토글을 중복 생성하지 않는다', async () => {

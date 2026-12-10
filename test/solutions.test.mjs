@@ -18,6 +18,13 @@ test('README 앞의 개인 메모를 허용하고 제출 시간을 한국 시간
   assert.throws(() => readMetadata(metadata.replace(' - 1000', ' - 1001'), 'README.md'), /번호/);
 });
 
+test('문제 분류와 프로그래머스 분류 경로를 읽고 뒤의 문제 설명은 섞지 않는다', () => {
+  const boj = readMetadata(`${metadata}### 분류\n\n그리디, 정렬\n\n### 문제 설명\n문제 본문`, 'README.md');
+  assert.deepEqual(boj.topics, ['그리디', '정렬']);
+  const programmers = readMetadata('# [level 2] Test - 123\n[문제 링크](https://school.programmers.co.kr/learn/courses/30/lessons/123)\n### 구분\n코딩테스트 연습 > 해시\n### 제출 일자\n2026년 1월 1일 10:00:00', 'README.md');
+  assert.deepEqual(programmers.topics, ['코딩테스트 연습', '해시']);
+});
+
 test('파일명보다 커밋 순서를 우선하며 예제, 옛 폴더, 다른 참여자는 제외한다', () => {
   const dir = '백준/Bronze V/1000. A+B/learner';
   const files = [`${dir}/A_002.java`, `${dir}/A_010.java`, `${dir}/input.txt`, `${dir}/README.md`, `${dir.replace('/learner', '')}/A.java`, `${dir.replace('/learner', '/other')}/A.java`];

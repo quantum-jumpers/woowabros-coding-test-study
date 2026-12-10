@@ -27,7 +27,9 @@ export function readMetadata(markdown, file) {
   const tier = title[1].match(/^(Bronze|Silver|Gold|Platinum|Diamond|Ruby)\b/)?.[1];
   const difficulty = tier ? { Bronze: '브론즈', Silver: '실버', Gold: '골드', Platinum: '플레티넘', Diamond: '다이아몬드', Ruby: '루비' }[tier]
     : title[1].replace(/^level\s*/i, 'Lv. ');
-  return { key, title: title[2], url: key.startsWith('baekjoon/') ? `https://acmicpc.net/problem/${title[3]}` : `https://school.programmers.co.kr/learn/courses/30/lessons/${title[3]}`, difficulty, submittedAt };
+  const section = markdown.split(/^### (?:분류|구분)\s*$/m)[1]?.split(/^### /m)[0] ?? '';
+  const topics = section.split(/[,>\n]/).map(topic => topic.normalize('NFKC').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  return { key, title: title[2], url: key.startsWith('baekjoon/') ? `https://acmicpc.net/problem/${title[3]}` : `https://school.programmers.co.kr/learn/courses/30/lessons/${title[3]}`, difficulty, submittedAt, topics };
 }
 
 export function selectSolutions(files, commits, members, read) {
