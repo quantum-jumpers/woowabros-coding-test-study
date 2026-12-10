@@ -74,7 +74,7 @@ export function collectSolutions(root, members, options = {}) {
   }));
   const committedAt = new Map();
   const revisions = new Map();
-  const commits = git(['log', '--format=%x01%H %ct', '--name-only', '-z', '--', '백준/', '프로그래머스/'])
+  const commits = git(['log', '--first-parent', '--diff-merges=first-parent', '--format=%x01%H %ct', '--name-only', '-z', '--', '백준/', '프로그래머스/'])
     .split('\x01').filter(Boolean).map(commit => {
       const [header, ...paths] = commit.split('\0');
       const [revision, timestamp] = header.split(' ');

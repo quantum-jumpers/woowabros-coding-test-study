@@ -92,3 +92,35 @@ test('Git 객체에서만 읽고 파일의 마지막 커밋을 링크에 사용�
     assert.equal(collectSolutions(root, config.members, { author: 'learner' })[0].title, 'A+B');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('병합 충돌에서 수정한 코드도 최신 풀이 파일로 연결한다', () => {
+  const root = mkdtempSync(join(tmpdir(), 'notion-merge-test-'));
+  const git = args => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
+  try {
+    git(['init', '--quiet']);
+    git(['config', 'user.name', 'Test']);
+    git(['config', 'user.email', 'test@example.invalid']);
+    const dir = '백준/Bronze/1000. A+B';
+    const file = `${dir}/A.java`;
+    mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, dir, 'README.md'), metadata);
+    writeFileSync(join(root, file), 'base\n');
+    git(['add', '.']);
+    git(['commit', '--quiet', '-m', 'base']);
+    const main = git(['branch', '--show-current']);
+    git(['switch', '--quiet', '-c', 'side']);
+    writeFileSync(join(root, file), 'side\n');
+    git(['commit', '--quiet', '-am', 'side']);
+    git(['switch', '--quiet', main]);
+    writeFileSync(join(root, file), 'main\n');
+    git(['commit', '--quiet', '-am', 'main']);
+    assert.throws(() => git(['merge', '--no-edit', 'side']));
+    writeFileSync(join(root, file), 'resolved\n');
+    git(['add', '.']);
+    git(['commit', '--quiet', '-m', 'resolve']);
+    const [record] = collectSolutions(root, config.members, { author: 'learner' });
+    assert.equal(record.revision, git(['rev-parse', 'HEAD']));
+    assert.equal(git(['rev-parse', `${record.revision}:${file}`]), git(['rev-parse', `HEAD:${file}`]));
+    assert.equal(record.blob, git(['rev-parse', `${record.revision}:${file}`]));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
